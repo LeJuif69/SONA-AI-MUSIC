@@ -1,0 +1,6 @@
+{
+  "name": "SONA Studio",
+  "description": "Plateforme de création musicale IA, studio multipiste temps réel, synthèse vocale et mastering audio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

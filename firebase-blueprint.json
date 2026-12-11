@@ -1,0 +1,110 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and studio preferences isolated to the owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "preferredLanguage": { "type": "string", "enum": ["fr", "en"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "Track": {
+      "title": "Track",
+      "description": "AI-composed musical work with structured MIDI arrangement, synth configuration, and lyrics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "genre": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "mood": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "bpm": { "type": "number" },
+        "musicalKey": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "durationSec": { "type": "number" },
+        "lyrics": { "type": "string", "maxLength": 8000 },
+        "coverUrl": { "type": "string", "maxLength": 500 },
+        "isPublic": { "type": "boolean" },
+        "likesCount": { "type": "number" },
+        "playsCount": { "type": "number" },
+        "arrangement": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "authorName",
+        "title",
+        "prompt",
+        "genre",
+        "mood",
+        "bpm",
+        "musicalKey",
+        "durationSec",
+        "lyrics",
+        "coverUrl",
+        "isPublic",
+        "likesCount",
+        "playsCount",
+        "arrangement",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackLike": {
+      "title": "TrackLike",
+      "description": "User like record on a public track.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trackId", "createdAt"]
+    },
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "Multi-track DAW session storing channel mixer parameters, EQ/DSP chains, and step patterns.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bpm": { "type": "number" },
+        "timeSignature": { "type": "string", "minLength": 3, "maxLength": 16 },
+        "masterGain": { "type": "number" },
+        "tracks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "bpm", "timeSignature", "masterGain", "tracks", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and language preferences, accessible only by the owner."
+    },
+    "/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/Track" },
+      "description": "User-created AI music compositions. Private by default or shared to Explore when isPublic is true."
+    },
+    "/tracks/{trackId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/TrackLike" },
+      "description": "Tracks which authenticated user liked a public track."
+    },
+    "/studioProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "Multi-track DAW projects belonging to a specific creator."
+    }
+  }
+}
