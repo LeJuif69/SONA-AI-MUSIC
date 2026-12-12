@@ -52,6 +52,23 @@ service cloud.firestore {
         && (!('arrangementNotes' in arr) || (arr.arrangementNotes is string && arr.arrangementNotes.size() <= 1000));
     }
 
+    function isValidAudioStem(stem) {
+      return stem is map
+        && stem.keys().hasAll(['name', 'audioUrl'])
+        && stem.keys().hasOnly(['name', 'audioUrl', 'mimeType'])
+        && stem.name is string && stem.name.size() >= 1 && stem.name.size() <= 60
+        && stem.audioUrl is string && stem.audioUrl.size() <= 2048
+        && (!('mimeType' in stem) || (stem.mimeType is string && stem.mimeType.size() <= 80));
+    }
+
+    function isValidAudioStems(stems) {
+      return stems is list && stems.size() <= 4
+        && (stems.size() < 1 || isValidAudioStem(stems[0]))
+        && (stems.size() < 2 || isValidAudioStem(stems[1]))
+        && (stems.size() < 3 || isValidAudioStem(stems[2]))
+        && (stems.size() < 4 || isValidAudioStem(stems[3]));
+    }
+
     function isValidTrack(data, trackId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'authorName', 'title', 'prompt', 'genre', 'mood',
@@ -61,8 +78,12 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'authorName', 'title', 'prompt', 'genre', 'mood',
           'bpm', 'musicalKey', 'durationSec', 'lyrics', 'coverUrl',
-          'isPublic', 'likesCount', 'playsCount', 'arrangement', 'createdAt', 'updatedAt'
+          'isPublic', 'likesCount', 'playsCount', 'arrangement', 'createdAt', 'updatedAt',
+          'audioUrl', 'renderId', 'audioStems'
         ])
+        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 2048))
+        && (!('renderId' in data) || isValidId(data.renderId))
+        && (!('audioStems' in data) || isValidAudioStems(data.audioStems))
         && data.id is string && data.id == trackId
         && data.ownerId is string && isValidId(data.ownerId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
@@ -156,7 +177,7 @@ service cloud.firestore {
         && (
           (isVerifiedUser()
             && existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lyrics', 'isPublic', 'arrangement', 'coverUrl', 'bpm', 'musicalKey', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lyrics', 'isPublic', 'arrangement', 'coverUrl', 'bpm', 'musicalKey', 'audioUrl', 'renderId', 'audioStems', 'updatedAt'])
           )
           ||
           (isVerifiedUser()

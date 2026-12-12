@@ -6,6 +6,7 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, updateMetadata } from 'firebase/storage';
 import {
   getFirestore,
   doc,
@@ -29,6 +30,7 @@ import type { StudioProject, TrackRecord } from '../types/music';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 const googleProvider = new GoogleAuthProvider();
 
 export const OperationType = {
@@ -149,6 +151,58 @@ function tsToMs(ts: unknown): number {
   return Date.now();
 }
 
+export async function persistGeneratedAudioAssets(
+  renderId: string,
+  mixUrl: string,
+  stems: { name: string; audioUrl: string; mimeType?: string }[] = [],
+  mixMimeType = 'audio/wav'
+): Promise<{ audioUrl: string; audioStems: { name: string; audioUrl: string; mimeType?: string }[] }> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required to persist rendered audio.');
+  const uid = sanitizeId(user.uid);
+  const safeRenderId = sanitizeId(renderId);
+  const total = stems.length + 1;
+  if (!safeRenderId || total > 5) throw new Error('Invalid render assets.');
+  let totalBytes = 0;
+  const extensionFor = (mime: string) => ({ 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3', 'audio/flac': 'flac', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/aac': 'aac' } as Record<string, string>)[mime] || 'wav';
+  const upload = async (sourceUrl: string, destinationBase: string, mimeType?: string) => {
+    const response = await fetch(sourceUrl);
+    if (!response.ok) throw new Error(`Rendered audio download failed (${response.status}).`);
+    const blob = await response.blob();
+    totalBytes += blob.size;
+    if (blob.size > 100 * 1024 * 1024 || totalBytes > 220 * 1024 * 1024) {
+      throw new Error('Rendered audio exceeds Firebase Storage limits.');
+    }
+    const type = (mimeType || blob.type || 'audio/wav').split(';')[0].toLowerCase();
+    if (!['audio/wav', 'audio/x-wav', 'audio/mpeg', 'audio/flac', 'audio/ogg', 'audio/mp4', 'audio/aac'].includes(type)) {
+      throw new Error(`Unsupported audio MIME type: ${type}`);
+    }
+    const target = storageRef(storage, `${destinationBase}.${extensionFor(type)}`);
+    await uploadBytes(target, blob, { contentType: type, customMetadata: { renderId: safeRenderId, isPublic: 'false' } });
+    return getDownloadURL(target);
+  };
+
+  const audioUrl = await upload(mixUrl, `users/${uid}/renders/${safeRenderId}`, mixMimeType);
+  const audioStems = await Promise.all(stems.map(async (stem, index) => {
+    const safeName = sanitizeId(stem.name).slice(0, 48) || `stem_${index}`;
+    const audioUrl = await upload(stem.audioUrl, `users/${uid}/renders/${safeRenderId}-${index}-${safeName}`, stem.mimeType);
+    return { name: stem.name.slice(0, 60), audioUrl, ...(stem.mimeType ? { mimeType: stem.mimeType.slice(0, 80) } : {}) };
+  }));
+  return { audioUrl, audioStems };
+}
+
+export async function setGeneratedAudioVisibility(track: TrackRecord, isPublic: boolean): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !track.ownerId || sanitizeId(track.ownerId) !== sanitizeId(user.uid)) {
+    throw new Error('Only the audio owner can change its visibility.');
+  }
+  const urls = [track.audioUrl || track.fullSongAudioUrl, ...(track.audioStems || []).map((stem) => stem.audioUrl)]
+    .filter((url): url is string => Boolean(url?.includes('firebasestorage.googleapis.com')));
+  await Promise.all(urls.map((url) => updateMetadata(storageRef(storage, url), {
+    customMetadata: { ...(track.renderId ? { renderId: track.renderId } : {}), isPublic: String(isPublic) },
+  })));
+}
+
 export async function saveTrackToFirestore(track: TrackRecord): Promise<void> {
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required to save track.');
@@ -169,6 +223,11 @@ export async function saveTrackToFirestore(track: TrackRecord): Promise<void> {
       durationSec: Math.max(4, Math.min(600, Math.round(track.durationSec || 32))),
       lyrics: (track.lyrics || '').slice(0, 8000),
       coverUrl: (track.coverUrl || '').slice(0, 500),
+      ...(track.audioUrl || track.fullSongAudioUrl ? { audioUrl: (track.audioUrl || track.fullSongAudioUrl || '').slice(0, 2048) } : {}),
+      ...(track.renderId ? { renderId: sanitizeId(track.renderId) } : {}),
+      ...(track.audioStems?.length ? { audioStems: track.audioStems.slice(0, 4).map((stem) => ({
+        name: stem.name.slice(0, 60), audioUrl: stem.audioUrl.slice(0, 2048), ...(stem.mimeType ? { mimeType: stem.mimeType.slice(0, 80) } : {}),
+      })) } : {}),
       isPublic: Boolean(track.isPublic),
       arrangement: {
         sections: (track.arrangement.sections || []).slice(0, 16),
@@ -194,6 +253,9 @@ export async function saveTrackToFirestore(track: TrackRecord): Promise<void> {
           isPublic: safePayload.isPublic,
           arrangement: safePayload.arrangement,
           coverUrl: safePayload.coverUrl,
+          ...(safePayload.audioUrl ? { audioUrl: safePayload.audioUrl } : {}),
+          ...(safePayload.renderId ? { renderId: safePayload.renderId } : {}),
+          ...(safePayload.audioStems ? { audioStems: safePayload.audioStems } : {}),
           bpm: safePayload.bpm,
           musicalKey: safePayload.musicalKey,
           updatedAt: serverTimestamp(),
@@ -221,6 +283,8 @@ export async function fetchUserTracks(uid: string): Promise<TrackRecord[]> {
         return {
           ...(data as Omit<TrackRecord, 'createdAtMs' | 'updatedAtMs'>),
           id: d.id,
+          fullSongAudioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
+          audioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
           createdAtMs: tsToMs(data.createdAt),
           updatedAtMs: tsToMs(data.updatedAt),
         };
@@ -246,6 +310,8 @@ export async function fetchPublicTracks(): Promise<TrackRecord[]> {
         return {
           ...(data as Omit<TrackRecord, 'createdAtMs' | 'updatedAtMs'>),
           id: d.id,
+          fullSongAudioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
+          audioUrl: typeof data.audioUrl === 'string' ? data.audioUrl : undefined,
           createdAtMs: tsToMs(data.createdAt),
           updatedAtMs: tsToMs(data.updatedAt),
         };

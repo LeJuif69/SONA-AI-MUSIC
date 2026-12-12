@@ -1,0 +1,18 @@
+{
+  "name": "JAMEUR — AI Music Production Studio",
+  "short_name": "JAMEUR",
+  "description": "La musique prend vie. Composez, arrangez, produisez, mixez et masterisez avec l’intelligence artificielle.",
+  "lang": "fr",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#1b1a19",
+  "theme_color": "#1b1a19",
+  "icons": [
+    {
+      "src": "/jameur-icon.png",
+      "sizes": "320x320",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

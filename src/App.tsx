@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Compass,
@@ -26,10 +26,12 @@ import {
 } from 'lucide-react';
 import { audioEngine, type StemMuteState } from './audio/audioEngine';
 import { AudioVisualizer } from './components/AudioVisualizer';
-import { CreateView } from './components/CreateView';
-import { EnginesView } from './components/EnginesView';
-import { createDefaultStudioProject, StudioView, trackToStudioProject } from './components/StudioView';
-import { TrackDetailDrawer } from './components/TrackDetailDrawer';
+import { createDefaultStudioProject, trackToStudioProject } from './lib/studioProject';
+
+const CreateView = lazy(() => import('./components/CreateView').then((mod) => ({ default: mod.CreateView })));
+const EnginesView = lazy(() => import('./components/EnginesView').then((mod) => ({ default: mod.EnginesView })));
+const StudioView = lazy(() => import('./components/StudioView').then((mod) => ({ default: mod.StudioView })));
+const TrackDetailDrawer = lazy(() => import('./components/TrackDetailDrawer').then((mod) => ({ default: mod.TrackDetailDrawer })));
 import { COVER_ASSETS, SHOWCASE_TRACKS } from './data/showcaseTracks';
 import {
   auth,
@@ -40,6 +42,7 @@ import {
   fetchUserTracks,
   saveStudioProjectToFirestore,
   saveTrackToFirestore,
+  setGeneratedAudioVisibility,
   signInWithGoogle,
   signOutUser,
   testFirestoreConnection,
@@ -68,6 +71,26 @@ function formatTime(sec: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}:${rem.toString().padStart(2, '0')}`;
+}
+
+function JameurLogo({ className = '' }: { className?: string }) {
+  return (
+    <span
+      className={`jameur-logo-lockup ${className}`}
+      role="img"
+      aria-label="JAMEUR — AI Music Production Studio — La musique prend vie."
+    >
+      <img className="jameur-logo-image" src="/jameur-logo.png?v=2" alt="" />
+      <svg className="jameur-logo-wave" viewBox="0 0 1536 1024" preserveAspectRatio="none" aria-hidden="true">
+        <rect className="jameur-wave-bar jameur-wave-bar-1" x="578" y="298" width="17" height="31" rx="8.5" />
+        <rect className="jameur-wave-bar jameur-wave-bar-2" x="610" y="278" width="17" height="64" rx="8.5" />
+        <rect className="jameur-wave-bar jameur-wave-bar-3" x="643" y="263" width="18" height="92" rx="9" />
+        <rect className="jameur-wave-bar jameur-wave-bar-4" x="675" y="220" width="18" height="160" rx="9" />
+        <rect className="jameur-wave-bar jameur-wave-bar-5" x="708" y="263" width="18" height="88" rx="9" />
+        <rect className="jameur-wave-bar jameur-wave-bar-6" x="741" y="290" width="17" height="39" rx="8.5" />
+      </svg>
+    </span>
+  );
 }
 
 export default function App() {
@@ -249,7 +272,7 @@ export default function App() {
 
   const handleTrackCreated = async (track: TrackRecord) => {
     setUserTracks((prev) => [track, ...prev]);
-    if (user) {
+    if (user?.emailVerified) {
       await saveTrackToFirestore(track);
     } else {
       try {
@@ -366,11 +389,12 @@ export default function App() {
   };
 
   const handleTogglePublish = async (track: TrackRecord) => {
-    if (!user) {
-      setGlobalNotice(isFr ? 'Connectez-vous pour publier dans Explorer.' : 'Sign in to publish.');
+    if (!user?.emailVerified) {
+      setGlobalNotice(isFr ? 'Connectez-vous avec un compte vérifié pour publier dans Explorer.' : 'Sign in with a verified account to publish.');
       return;
     }
     const updated: TrackRecord = { ...track, isPublic: !track.isPublic, updatedAtMs: Date.now() };
+    await setGeneratedAudioVisibility(updated, updated.isPublic);
     await saveTrackToFirestore(updated);
     setUserTracks((prev) => prev.map((t) => (t.id === track.id ? updated : t)));
     setInspectedTrack(updated);
@@ -441,7 +465,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0b0d] text-[#f5f5f7] flex flex-col">
+    <div className="jameur-theme min-h-screen bg-[#111827] text-[#F5F5F2] flex flex-col">
       <div className="flex flex-1 min-h-0">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:flex w-60 shrink-0 flex-col justify-between bg-[#0f0f13] border-r border-white/[0.07] p-4 sticky top-0 h-screen">
@@ -450,9 +474,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setView('home')}
-                className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+                className="jameur-brand whitespace-nowrap shrink-0 cursor-pointer"
+                aria-label="JAMEUR — AI Music Production Studio"
               >
-                SONA
+                <JameurLogo />
               </button>
               <button
                 type="button"
@@ -540,7 +565,7 @@ export default function App() {
             >
               <div className="space-y-6">
                 <div className="flex items-center justify-between">
-                  <span className="font-display text-lg font-bold text-white">SONA</span>
+                  <JameurLogo className="jameur-logo-lockup-drawer" />
                   <button
                     type="button"
                     onClick={() => setMobileNavOpen(false)}
@@ -595,9 +620,7 @@ export default function App() {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <span className="lg:hidden font-display text-lg font-bold text-white whitespace-nowrap shrink-0">
-                SONA
-              </span>
+              <JameurLogo className="jameur-logo-lockup-mobile lg:hidden" />
             </div>
 
             <div className="flex items-center gap-3 flex-1 max-w-md ml-auto">
@@ -638,7 +661,7 @@ export default function App() {
           <main className="flex-1">
             {view === 'home' && (
               <div className="max-w-6xl mx-auto px-6 py-10 space-y-14">
-                {/* Suno-inspired Focal Creation Prompt with warm ambient glow */}
+                {/* JAMEUR focal creation prompt */}
                 <section className="relative pt-4 pb-2">
                   <div
                     aria-hidden="true"
@@ -649,6 +672,7 @@ export default function App() {
                     <h1 className="font-display text-4xl sm:text-5xl font-semibold tracking-tight text-white [text-wrap:balance]">
                       {isFr ? 'Créez toute la musique que vous imaginez' : 'Make any song you can imagine'}
                     </h1>
+                    <p className="jameur-tagline">{isFr ? 'La musique prend vie.' : 'Where Music Comes Alive.'}</p>
 
                     <div className="bg-[#18181d]/90 border border-white/[0.1] rounded-2xl p-3 space-y-3 text-left">
                       <textarea
@@ -1009,6 +1033,7 @@ export default function App() {
             )}
 
             {view === 'create' && (
+              <Suspense fallback={<div className="py-20 text-center text-sm text-zinc-500">{isFr ? 'Chargement du studio…' : 'Loading studio…'}</div>}>
               <CreateView
                 language={language}
                 initialPrompt={createInitialPrompt}
@@ -1019,9 +1044,11 @@ export default function App() {
                 onOpenInStudio={handleOpenInStudio}
                 onExportWav={handleExportWav}
               />
+              </Suspense>
             )}
 
             {view === 'studio' && (
+              <Suspense fallback={<div className="py-20 text-center text-sm text-zinc-500">{isFr ? 'Chargement du Studio…' : 'Loading Studio…'}</div>}>
               <StudioView
                 language={language}
                 project={activeProject}
@@ -1034,14 +1061,17 @@ export default function App() {
                 }}
                 selectedVoiceProfile={selectedVoiceProfile}
               />
+              </Suspense>
             )}
 
             {view === 'engines' && (
+              <Suspense fallback={<div className="py-20 text-center text-sm text-zinc-500">{isFr ? 'Chargement des moteurs…' : 'Loading engines…'}</div>}>
               <EnginesView
                 language={language}
                 selectedVoiceId={selectedVoiceProfile?.id || null}
                 onSelectVoiceProfile={(p) => setSelectedVoiceProfile(p)}
               />
+              </Suspense>
             )}
 
             {view === 'library' && (
@@ -1285,6 +1315,8 @@ export default function App() {
       </footer>
 
       {/* Track Detail & Stem Isolation Drawer */}
+      {inspectedTrack && (
+        <Suspense fallback={null}>
       <TrackDetailDrawer
         track={inspectedTrack}
         language={language}
@@ -1299,6 +1331,8 @@ export default function App() {
         onToggleLike={handleToggleLike}
         onTogglePublish={handleTogglePublish}
       />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -19,7 +19,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   override render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0b0b0d] text-[#f5f5f7] flex items-center justify-center p-6">
+        <div className="jameur-theme min-h-screen bg-[#111827] text-[#F5F5F2] flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-[#151519] border border-white/10 rounded-xl p-6 space-y-4">
             <div className="flex items-center gap-3 text-amber-400">
               <AlertTriangle className="w-5 h-5 shrink-0" />
@@ -33,7 +33,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-black rounded-lg hover:bg-zinc-200 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              Recharger le studio
+              Recharger JAMEUR
             </button>
           </div>
         </div>

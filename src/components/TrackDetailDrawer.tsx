@@ -83,6 +83,14 @@ export function TrackDetailDrawer({
             </p>
           </div>
         </div>
+        <p className={`text-xs ${track.fullSongAudioUrl ? 'text-emerald-300' : 'text-amber-300'}`}>
+          {track.productionEngine || (isFr ? 'Aperçu synthétisé — moteur réel indisponible' : 'Synthesized preview — real engine unavailable')}
+        </p>
+        {track.fullSongAudioUrl && (
+          <audio className="w-full h-10" controls preload="metadata" src={track.fullSongAudioUrl}>
+            {isFr ? 'Lecture audio' : 'Audio playback'}
+          </audio>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <button
@@ -156,31 +164,39 @@ export function TrackDetailDrawer({
           </button>
         )}
 
-        {/* Real-time Stem Isolation Controls */}
-        <div className="space-y-3 border-t border-white/[0.08] pt-5">
-          <h3 className="text-xs font-medium text-zinc-400">
-            {isFr ? 'Séparation des Stems en temps réel' : 'Real-Time Stem Mixer'}
-          </h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {stems.map((s) => {
-              const active = !stemMutes[s.key];
-              return (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => onToggleStem(s.key)}
-                  className={`py-2 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-black border-white'
-                      : 'bg-[#18181e] text-zinc-500 border-white/[0.06] hover:text-zinc-300'
-                  }`}
-                >
-                  {s.label}
-                </button>
-              );
-            })}
+        {track.fullSongAudioUrl ? (
+          <div className="space-y-2 border-t border-white/[0.08] pt-5">
+            <h3 className="text-xs font-medium text-zinc-400">{isFr ? 'Pistes audio réelles' : 'Real audio tracks'}</h3>
+            <p className="text-xs text-zinc-500">
+              {track.audioStems && track.audioStems.length > 1
+                ? isFr ? `${track.audioStems.length} stems natifs disponibles dans le Studio multipiste.` : `${track.audioStems.length} native stems are available in the multitrack Studio.`
+                : isFr ? 'Mix audio complet; ouvrez le Studio pour ajouter des couches synthé.' : 'Full audio mix; open Studio to add synth layers.'}
+            </p>
           </div>
-        </div>
+        ) : (
+          <div className="space-y-3 border-t border-white/[0.08] pt-5">
+            <h3 className="text-xs font-medium text-zinc-400">
+              {isFr ? 'Contrôles des couches synthétisées' : 'Synth layer controls'}
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {stems.map((s) => {
+                const active = !stemMutes[s.key];
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => onToggleStem(s.key)}
+                    className={`py-2 px-3 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                      active ? 'bg-white text-black border-white' : 'bg-[#18181e] text-zinc-500 border-white/[0.06] hover:text-zinc-300'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="space-y-2 border-t border-white/[0.08] pt-5">
           <h3 className="text-xs font-medium text-zinc-400">

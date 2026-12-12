@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Dices,
   Download,
@@ -14,7 +14,9 @@ import {
   Volume2,
 } from 'lucide-react';
 import { audioEngine } from '../audio/audioEngine';
-import type { AppLanguage, SectionVocalClip, TrackRecord } from '../types/music';
+import { signInAnonymously } from 'firebase/auth';
+import { auth, persistGeneratedAudioAssets } from '../lib/firebase';
+import type { AppLanguage, AudioStemAsset, SectionVocalClip, TrackRecord } from '../types/music';
 import { COVER_ASSETS } from '../data/showcaseTracks';
 
 interface CreateViewProps {
@@ -157,8 +159,26 @@ export function CreateView({
   const [generating, setGenerating] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [realEngineAvailable, setRealEngineAvailable] = useState(false);
+  const [useRealRender, setUseRealRender] = useState(false);
+  const [lastRenderNotice, setLastRenderNotice] = useState('');
+  const [activeRenderJobId, setActiveRenderJobId] = useState<string | null>(null);
   const [lastCreated, setLastCreated] = useState<TrackRecord | null>(null);
   const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    fetch('/api/engines/status')
+      .then((res) => res.json())
+      .then((data) => {
+        if (mounted && typeof data.realMusicRenderAvailable === 'boolean') {
+          setRealEngineAvailable(data.realMusicRenderAvailable);
+          setUseRealRender(data.realMusicRenderAvailable);
+        }
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, []);
 
   const loadMakossaPreset = () => {
     setMode('custom');
@@ -233,10 +253,93 @@ export function CreateView({
       }
 
       const comp = data.composition;
+      let fullSongAudioUrl: string | undefined = data.fullSongAudioUrl;
+      let renderedAudioStems: AudioStemAsset[] = [];
+      let renderEngineName = fullSongAudioUrl ? String(data.model || 'external worker') : '';
+      let renderNotice = '';
+      let renderId: string | undefined;
+      let audioMimeType = 'audio/wav';
+
+      if (useRealRender && !fullSongAudioUrl) {
+        try {
+          let currentUser = auth.currentUser;
+          if (!currentUser) currentUser = (await signInAnonymously(auth)).user;
+          setStatusMessage(isFr ? 'Envoi du rendu réel dans la file…' : 'Queueing neural music render…');
+          const token = await currentUser.getIdToken();
+          const createResponse = await fetch('/api/music/render', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              prompt: prompt.trim(), lyrics: comp.lyrics || customLyrics, style: vocalStyle, genre, mood,
+              durationSec: Math.min(210, Math.max(1, Math.round(Number(comp.durationSec) || 180))), language,
+              voice: voiceName,
+            }),
+          });
+          const createdJob = await createResponse.json();
+          if (!createResponse.ok || typeof createdJob.jobId !== 'string') throw new Error(createdJob.error || 'Impossible de créer le job de rendu.');
+          renderId = createdJob.jobId;
+          setActiveRenderJobId(createdJob.jobId);
+          const deadline = Date.now() + 215_000;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            const pollToken = await currentUser.getIdToken();
+            const statusResponse = await fetch(`/api/jobs/${encodeURIComponent(createdJob.jobId)}`, {
+              headers: { Authorization: `Bearer ${pollToken}` },
+            });
+            const job = await statusResponse.json();
+            if (!statusResponse.ok) throw new Error(job.error || 'Le suivi du rendu a échoué.');
+            setStatusMessage(
+              isFr
+                ? `Rendu réel : ${job.status} · ${Math.round(job.progress || 0)} %`
+                : `Real render: ${job.status} · ${Math.round(job.progress || 0)}%`
+            );
+            if (job.status === 'done' && typeof job.audioUrl === 'string') {
+              fullSongAudioUrl = job.audioUrl;
+              audioMimeType = typeof job.audioMimeType === 'string' ? job.audioMimeType : 'audio/wav';
+              renderedAudioStems = Array.isArray(job.stems)
+                ? job.stems.filter((stem: unknown) => stem && typeof stem === 'object' && typeof (stem as { audioUrl?: unknown }).audioUrl === 'string')
+                    .map((stem: { name?: unknown; audioUrl: string; mimeType?: unknown }) => ({
+                      name: String(stem.name || 'stem').slice(0, 40), audioUrl: stem.audioUrl,
+                      ...(typeof stem.mimeType === 'string' ? { mimeType: stem.mimeType } : {}),
+                    }))
+                : [];
+              setActiveRenderJobId(null);
+              renderEngineName = String(job.engine || 'worker neuronal configuré');
+              renderNotice = isFr ? `Rendu audio réel · ${renderEngineName}` : `Real audio render · ${renderEngineName}`;
+              break;
+            }
+            if (job.status === 'error') throw new Error(job.error || 'Le moteur réel a échoué.');
+          }
+          if (!fullSongAudioUrl) throw new Error(isFr ? 'Le rendu a dépassé le délai autorisé.' : 'Render timed out.');
+        } catch (renderError) {
+          setActiveRenderJobId(null);
+          renderNotice = isFr
+            ? `Aperçu synthétisé — moteur réel indisponible. ${renderError instanceof Error ? renderError.message : ''}`
+            : `Synthesized preview — real engine unavailable. ${renderError instanceof Error ? renderError.message : ''}`;
+        }
+      } else if (!fullSongAudioUrl) {
+        renderNotice = isFr
+          ? 'Aperçu synthétisé — moteur réel indisponible.'
+          : 'Synthesized preview — real engine unavailable.';
+      }
+      let durableAudioUrl: string | undefined;
+      if (fullSongAudioUrl && renderId) {
+        try {
+          const stored = await persistGeneratedAudioAssets(renderId, fullSongAudioUrl, renderedAudioStems, audioMimeType);
+          durableAudioUrl = stored.audioUrl;
+          fullSongAudioUrl = stored.audioUrl;
+          renderedAudioStems = stored.audioStems;
+        } catch (storageError) {
+          renderNotice = `${renderNotice}${renderNotice ? ' · ' : ''}${isFr ? 'Audio temporaire : échec de persistance Firebase Storage.' : 'Temporary audio: Firebase Storage persistence failed.'}`;
+          console.warn('[audio-persistence] upload failed', storageError);
+        }
+      }
+      setLastRenderNotice(renderNotice);
+
       let vocalAudioDataUrl: string | undefined;
       const sectionVocalClips: SectionVocalClip[] = [];
 
-      if (includeAiVocals && !instrumentalOnly && comp.lyrics && !data.fullSongAudioUrl) {
+      if (includeAiVocals && !instrumentalOnly && comp.lyrics && !fullSongAudioUrl) {
         setStatusMessage(
           isFr
             ? 'Génération des prises vocales synchronisées par section...'
@@ -309,7 +412,7 @@ export function CreateView({
       const now = Date.now();
       const newTrack: TrackRecord = {
         id: trackId,
-        ownerId: userUid || 'local_guest',
+        ownerId: auth.currentUser?.uid || userUid || 'local_guest',
         authorName: userDisplayName || 'Créateur',
         title: comp.title,
         prompt: prompt.trim(),
@@ -330,9 +433,12 @@ export function CreateView({
         },
         vocalAudioDataUrl,
         sectionVocalClips: sectionVocalClips.length > 0 ? sectionVocalClips : undefined,
-        fullSongAudioUrl: data.fullSongAudioUrl,
+        fullSongAudioUrl,
+        ...(durableAudioUrl ? { audioUrl: durableAudioUrl } : {}),
+        ...(renderId ? { renderId } : {}),
+        audioStems: renderedAudioStems.length ? renderedAudioStems : undefined,
         mastering: audioEngine.getMastering(),
-        productionEngine: data.model,
+        productionEngine: fullSongAudioUrl ? renderEngineName : isFr ? 'Web Audio — aperçu synthétisé (moteur réel indisponible)' : 'Web Audio — synthesized preview (real engine unavailable)',
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -432,8 +538,8 @@ export function CreateView({
           </h1>
           <p className="text-sm text-zinc-400">
             {isFr
-              ? 'Générez une composition multipiste complète (accords, basse, mélodie, batterie, paroles et prise vocale) éditable dans le Studio.'
-              : 'Generate a complete multi-track composition (chords, bass, melody, drums, lyrics, and vocal take) ready for the Studio.'}
+              ? 'Créez le blueprint multipiste et les paroles, puis lancez un rendu réel si un worker est disponible; sinon, l’écoute est un aperçu synthétisé. Le TTS reste un guide parlé, pas un chant.'
+              : 'Create a multi-track blueprint and lyrics, then render real audio when a worker is available; otherwise playback is a synthesized preview. TTS is a spoken guide, not singing.'}
           </p>
         </div>
 
@@ -634,10 +740,10 @@ export function CreateView({
             <label className="flex items-center justify-between gap-3 p-3 bg-[#0b0b0d] border border-white/[0.08] rounded-xl cursor-pointer">
               <div className="space-y-0.5">
                 <span className="text-xs font-medium text-zinc-200 block">
-                  {isFr ? 'Voix parlée/rythmique IA (TTS)' : 'Include AI Vocal Take (TTS)'}
+                  {isFr ? 'Voix parlée (guide TTS)' : 'Spoken voice guide (TTS)'}
                 </span>
                 <span className="text-[10px] text-zinc-500 block">
-                  {isFr ? 'Synchronisée par section + chœurs formantiques' : 'Section-synced + formant choir'}
+                  {isFr ? 'Guide parlé synchronisé par section · ne chante pas' : 'Section-synced spoken guide · not sung'}
                 </span>
               </div>
               <input
@@ -649,6 +755,25 @@ export function CreateView({
               />
             </label>
           </div>
+
+          <label className="flex items-center justify-between gap-3 p-3 bg-[#0b0b0d] border border-white/[0.08] rounded-xl">
+            <span className="space-y-0.5">
+              <span className="text-xs font-medium text-zinc-200 block">{isFr ? 'Rendu réel' : 'Real render'}</span>
+              <span className="text-[10px] text-zinc-500 block">
+                {realEngineAvailable
+                  ? isFr ? 'Worker configuré · connexion et modèle vérifiés pendant le rendu' : 'Worker configured · connection and model checked at render time'
+                  : isFr ? 'Moteur réel indisponible · aperçu synthétisé clairement étiqueté' : 'Real engine unavailable · synthesized preview is clearly labelled'}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={useRealRender}
+              disabled={!realEngineAvailable || generating}
+              onChange={(e) => setUseRealRender(e.target.checked)}
+              className="accent-orange-500 w-4 h-4 shrink-0"
+              aria-label={isFr ? 'Activer le rendu réel' : 'Enable real render'}
+            />
+          </label>
 
           {includeAiVocals && !instrumentalOnly && (
             <div className="p-4 bg-[#0b0b0d] border border-white/[0.08] rounded-xl space-y-3">
@@ -787,7 +912,23 @@ export function CreateView({
           {statusMessage && (
             <div className="p-3 bg-orange-500/10 border border-orange-500/30 rounded-lg text-xs text-orange-200 flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span>{statusMessage}</span>
+              <span className="flex-1">{statusMessage}</span>
+              {activeRenderJobId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const currentUser = auth.currentUser;
+                    if (!currentUser) return;
+                    const token = await currentUser.getIdToken();
+                    await fetch(`/api/jobs/${encodeURIComponent(activeRenderJobId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+                    setActiveRenderJobId(null);
+                    setStatusMessage(isFr ? 'Rendu annulé — l’aperçu synthétisé reste disponible.' : 'Render cancelled — synthesized preview remains available.');
+                  }}
+                  className="text-red-200 hover:text-white underline underline-offset-2"
+                >
+                  {isFr ? 'Annuler' : 'Cancel'}
+                </button>
+              )}
             </div>
           )}
 
@@ -837,12 +978,20 @@ export function CreateView({
                         : ` · ${lastCreated.sectionVocalClips.length} vocal clips`
                       : lastCreated.vocalAudioDataUrl
                         ? isFr
-                          ? ' · Piste vocale incluse'
-                          : ' · Vocal track included'
+                          ? ' · Guide parlé TTS inclus'
+                          : ' · Spoken TTS guide included'
                         : ''}
                   </p>
                 </div>
               </div>
+              <p className={`text-xs ${lastCreated.fullSongAudioUrl ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {lastCreated.productionEngine || lastRenderNotice || (isFr ? 'Aperçu synthétisé — moteur réel indisponible' : 'Synthesized preview — real engine unavailable')}
+              </p>
+              {lastCreated.fullSongAudioUrl && (
+                <audio className="w-full h-10" controls preload="metadata" src={lastCreated.fullSongAudioUrl}>
+                  {isFr ? 'Lecture du rendu audio réel' : 'Real audio render playback'}
+                </audio>
+              )}
 
               {/* Section Structure Timeline */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">

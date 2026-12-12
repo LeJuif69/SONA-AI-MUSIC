@@ -81,10 +81,20 @@ const MASTERING_PRESETS: { id: string; labelFr: string; labelEn: string; setting
   },
 ];
 
+interface GeminiMusicProbe {
+  attempted: boolean;
+  ok: boolean;
+  candidateLyriaModels: { name: string; displayName?: string; supportedActions: string[] }[];
+  audioActionModels: { name: string; displayName?: string; supportedActions: string[] }[];
+  rawModels: { name: string; displayName?: string; supportedActions: string[]; description?: string }[];
+  error?: string;
+}
+
 export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }: EnginesViewProps) {
   const isFr = language === 'fr';
   const [modules, setModules] = useState<EngineModuleStatus[]>([]);
   const [loadingModules, setLoadingModules] = useState(true);
+  const [modelProbe, setModelProbe] = useState<GeminiMusicProbe | null>(null);
 
   const [voices, setVoices] = useState<VoiceIdentityProfile[]>([]);
   const [voiceName, setVoiceName] = useState(isFr ? 'Ma Voix Lead' : 'My Lead Voice');
@@ -102,6 +112,7 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
       .then((r) => r.json())
       .then((data) => {
         if (Array.isArray(data.modules)) setModules(data.modules);
+        if (data.modelProbe && typeof data.modelProbe === 'object') setModelProbe(data.modelProbe as GeminiMusicProbe);
       })
       .catch(() => {})
       .finally(() => setLoadingModules(false));
@@ -182,12 +193,12 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
     <div className="max-w-6xl mx-auto px-6 py-8 space-y-10">
       <div className="border-b border-white/[0.08] pb-6 space-y-2">
         <h1 className="font-display text-3xl font-semibold tracking-tight text-white">
-          {isFr ? 'Architecture Modulaire & Identité Vocale' : 'Modular AI Engines & Voice Identity'}
+          {isFr ? 'Moteurs & Profils Vocaux Locaux' : 'Engines & Local Voice Profiles'}
         </h1>
         <p className="text-sm text-zinc-400 max-w-3xl">
           {isFr
-            ? 'SONA sépare la génération musicale, la synthèse vocale, la conversion d’identité vocale et le mastering audio en 4 briques indépendantes capables de basculer vers vos workers open-source (ACE-Step, YuE, Seed-VC, RVC, Demucs).'
-            : 'SONA decouples music generation, vocal synthesis, voice identity conversion, and audio mastering into 4 independent modules ready for open-source GPU workers (ACE-Step, YuE, Seed-VC, RVC, Demucs).'}
+            ? 'JAMEUR combine blueprint musical, guides parlés, profils vocaux locaux et mastering. Le chant neuronal et le transfert de timbre ne sont actifs qu’avec un worker réellement configuré et vérifié.'
+            : 'JAMEUR combines music blueprints, spoken guides, local voice profiles, and mastering. Neural singing and timbre transfer are only active when a worker is actually configured and verified.'}
         </p>
       </div>
 
@@ -224,11 +235,11 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
                   >
                     {mod.externalConfigured
                       ? isFr
-                        ? 'Worker GPU Actif'
-                        : 'GPU Worker Active'
+                        ? 'URL worker configurée · non vérifiée'
+                        : 'Worker URL configured · unverified'
                       : isFr
-                        ? 'Moteur Intégré'
-                        : 'Built-in Engine'}
+                        ? 'Aperçu/local seulement'
+                        : 'Preview/local only'}
                   </span>
                 </div>
 
@@ -250,7 +261,9 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
 
                 <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                   <span>
-                    {isFr ? 'Compatible :' : 'Supports:'} {mod.supportedExternalModels.join(', ')}
+                    {mod.supportedExternalModels.length
+                      ? `${isFr ? 'Modèles déclarés :' : 'Declared models:'} ${mod.supportedExternalModels.join(', ')}`
+                      : isFr ? 'Aucun modèle confirmé par le worker.' : 'No worker-reported model confirmed.'}
                   </span>
                   <code className="font-mono text-zinc-400">{mod.envVar}</code>
                 </div>
@@ -260,6 +273,37 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
         )}
       </section>
 
+      {modelProbe && (
+        <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#101014] p-4">
+          <h2 className="text-sm font-semibold text-white">{isFr ? 'Sonde réelle des modèles Gemini' : 'Live Gemini model probe'}</h2>
+          {!modelProbe.attempted ? (
+            <p className="text-xs text-amber-200">
+              {isFr ? 'GEMINI_API_KEY absente : le listing n’a pas été exécuté. Aucun modèle musical n’est revendiqué.' : 'GEMINI_API_KEY is absent: model listing was not run. No music model availability is claimed.'}
+            </p>
+          ) : !modelProbe.ok ? (
+            <p className="text-xs text-amber-200">{modelProbe.error || (isFr ? 'Le probe a échoué.' : 'The probe failed.')}</p>
+          ) : (
+            <div className="space-y-2 text-xs text-zinc-300">
+              <p>{isFr ? 'Candidats Lyria retournés par cette clé :' : 'Lyria candidates returned for this key:'} {modelProbe.candidateLyriaModels.length
+                ? modelProbe.candidateLyriaModels.map((model) => model.name).join(', ')
+                : isFr ? 'aucun' : 'none'}</p>
+              <p>{isFr ? 'Actions audio explicitement listées :' : 'Explicitly listed audio actions:'} {modelProbe.audioActionModels.length
+                ? modelProbe.audioActionModels.map((model) => `${model.name} (${model.supportedActions.join(', ')})`).join('; ')
+                : isFr ? 'aucune' : 'none'}</p>
+              <details className="rounded-lg border border-white/10 p-3">
+                <summary className="cursor-pointer text-zinc-400">{isFr ? 'Réponse brute du SDK' : 'Raw SDK response'}</summary>
+                <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all text-[10px] text-zinc-500">{JSON.stringify(modelProbe.rawModels, null, 2)}</pre>
+              </details>
+            </div>
+          )}
+          <p className="text-[11px] leading-relaxed text-zinc-500">
+            {isFr
+              ? 'Note : les rendus Lyria, s’ils sont activés pour votre projet, peuvent porter un filigrane SynthID. Vérifiez les indications officielles et les obligations de divulgation du modèle avant diffusion.'
+              : 'Note: Lyria renders, if enabled for this project, may carry a SynthID watermark. Check the model’s official guidance and disclosure requirements before distribution.'}
+          </p>
+        </section>
+      )}
+
       {/* Voice Identity Vault + Mastering Console Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Voice Identity Vault */}
@@ -267,12 +311,12 @@ export function EnginesView({ language, selectedVoiceId, onSelectVoiceProfile }:
           <div className="space-y-1">
             <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-orange-400" />
-              {isFr ? 'Coffre d’Identité Vocale (Voice Profile)' : 'Voice Identity Vault'}
+              {isFr ? 'Coffre de Profils Vocaux Locaux' : 'Local Voice Profile Vault'}
             </h2>
             <p className="text-xs text-zinc-400 leading-relaxed">
               {isFr
-                ? 'Enregistrez ou importez 5 à 20 secondes de votre voix parlée ou chantée. SONA analyse la tessiture (Hz) et stocke votre référence localement pour le Studio et la conversion Seed-VC / RVC.'
-                : 'Record or upload 5–20s of your voice. SONA measures vocal pitch range (Hz) and stores your reference locally for Studio shaping and Seed-VC / RVC workers.'}
+                ? 'Enregistrez ou importez un extrait de 5 à 20 secondes. Le profil reste dans le coffre local IndexedDB; il ne clone ni ne transfère un timbre sans consentement et worker configuré.'
+                : 'Record or upload a 5–20 second sample. The profile stays in local IndexedDB; it does not clone or transfer timbre without consent and a configured worker.'}
             </p>
           </div>
 

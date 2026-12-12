@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -9,6 +11,9 @@ import {
   getEngineRegistryStatus,
   resolveEngineEndpoint,
 } from './server/engines/registry.ts';
+import { requireFirebaseUser } from './server/engines/firebaseAuth.ts';
+import { RenderJobManager } from './server/engines/renderJobs.ts';
+import { getGeminiMusicProbeResult, probeGeminiMusicModels } from './server/engines/geminiMusicProbe.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,7 +223,32 @@ const COMPOSITION_SCHEMA = {
   required: ['title', 'genre', 'mood', 'bpm', 'musicalKey', 'lyrics', 'arrangementNotes', 'synthPreset', 'sections'],
 };
 
+const renderJobs = new RenderJobManager();
+const quotaFile = path.resolve(process.env.AUDIO_RENDER_DIR || 'var/audio-renders', 'render-quota.json');
+let renderQuotaByUid: Record<string, number[]> = {};
+try { renderQuotaByUid = JSON.parse(readFileSync(quotaFile, 'utf8')) as Record<string, number[]>; } catch { /* first launch */ }
+
+function consumeRenderQuota(uid: string, anonymous: boolean): boolean {
+  const now = Date.now();
+  const key = createHash('sha256').update(uid).digest('hex');
+  const recent = (renderQuotaByUid[key] || []).filter((timestamp) => now - timestamp < 60 * 60 * 1000);
+  const limit = anonymous ? 6 : 20;
+  if (recent.length >= limit) {
+    renderQuotaByUid[key] = recent;
+    return false;
+  }
+  recent.push(now);
+  renderQuotaByUid[key] = recent;
+  mkdirSync(path.dirname(quotaFile), { recursive: true });
+  const temp = `${quotaFile}.tmp`;
+  writeFileSync(temp, JSON.stringify(renderQuotaByUid), { mode: 0o600 });
+  renameSync(temp, quotaFile);
+  return true;
+}
+
 async function startServer() {
+  await renderJobs.initialize();
+  await probeGeminiMusicModels(ai);
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
@@ -227,14 +257,14 @@ async function startServer() {
     res.json({
       ok: true,
       engines: {
-        composer: 'gemini-4-hydrogen',
-        composerFallback: 'gemini-3.5-flash-lite',
-        vocals: 'gemini-3.8-flash-tts',
-        vocalsLite: 'gemini-3.8-flash-lite-tts',
-        transcription: 'gemini-3.5-transcribe (v1beta)',
+        composer: 'Existing structured composition route (Gemini model availability is key-specific; see modelProbe)',
+        vocals: 'Speech guide TTS only; not singing synthesis',
         externalAudioGatewayConfigured: Boolean(resolveEngineEndpoint('music_generation')),
+        realMusicRenderAvailable: Boolean(resolveEngineEndpoint('music_generation')),
         apiKeyConfigured: hasKey,
       },
+      modelProbe: getGeminiMusicProbeResult(),
+      renderQueue: { active: renderJobs.activeCount(), queued: renderJobs.pendingCount(), concurrencyLimit: 2 },
     });
   });
 
@@ -242,7 +272,72 @@ async function startServer() {
     res.json({
       ok: true,
       modules: getEngineRegistryStatus(),
+      modelProbe: getGeminiMusicProbeResult(),
+      realMusicRenderAvailable: Boolean(resolveEngineEndpoint('music_generation')),
+      renderQueue: { active: renderJobs.activeCount(), queued: renderJobs.pendingCount(), concurrencyLimit: 2 },
     });
+  });
+
+  app.post('/api/music/render', requireFirebaseUser, async (req, res) => {
+    const user = req.firebaseUser!;
+    const body = req.body ?? {};
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const lyrics = typeof body.lyrics === 'string' ? body.lyrics : '';
+    const durationSec = Number(body.durationSec ?? body.duration_sec ?? 180);
+    if (!prompt || prompt.length > 2000) return res.status(400).json({ error: 'prompt must contain 1–2000 characters.' });
+    if (lyrics.length > 12_000) return res.status(400).json({ error: 'lyrics must not exceed 12000 characters.' });
+    if (!Number.isInteger(durationSec) || durationSec < 1 || durationSec > 210) {
+      return res.status(400).json({ error: 'durationSec must be an integer between 1 and 210 seconds.' });
+    }
+    if (!consumeRenderQuota(user.uid, user.anonymous)) {
+      return res.status(429).json({ error: user.anonymous ? 'Guest limit: 6 renders per hour.' : 'Account limit: 20 renders per hour.' });
+    }
+    try {
+      const job = renderJobs.create({
+        prompt, lyrics, style: String(body.style || '').slice(0, 300), genre: String(body.genre || '').slice(0, 80),
+        mood: String(body.mood || '').slice(0, 80), durationSec, language: String(body.language || 'fr').slice(0, 8),
+        voice: String(body.voice || '').slice(0, 80), ownerUid: user.uid, anonymous: user.anonymous,
+      });
+      return res.status(202).json({ jobId: job.id, status: job.status, realEngineAvailable: Boolean(resolveEngineEndpoint('music_generation')) });
+    } catch (error) {
+      return res.status(503).json({ error: error instanceof Error ? error.message : 'Render queue unavailable.' });
+    }
+  });
+
+  app.get('/api/jobs/:id', requireFirebaseUser, (req, res) => {
+    const job = renderJobs.get(req.params.id);
+    if (!job || job.ownerUid !== req.firebaseUser!.uid) return res.status(404).json({ error: 'Render job not found.' });
+    return res.json({
+      jobId: job.id, status: job.status, progress: job.progress, durationSec: job.durationSec,
+      engine: job.engine, error: job.error, costEstimateUsd: job.costEstimateUsd,
+      measuredRms: job.measuredRms ?? null, measuredDurationSec: job.measuredDurationSec ?? null,
+      audioUrl: job.audio ? renderJobs.createAssetUrl(job.id, job.audio.fileName) : null,
+      audioMimeType: job.audio?.mimeType || 'audio/wav',
+      stems: job.stems.map((stem) => ({ name: stem.name, mimeType: stem.mimeType, audioUrl: renderJobs.createAssetUrl(job.id, stem.fileName) })),
+    });
+  });
+
+  app.delete('/api/jobs/:id', requireFirebaseUser, async (req, res) => {
+    const job = renderJobs.get(req.params.id);
+    if (!job || job.ownerUid !== req.firebaseUser!.uid) return res.status(404).json({ error: 'Render job not found.' });
+    await renderJobs.cancel(job);
+    return res.json({ jobId: job.id, status: job.status });
+  });
+
+  app.get('/api/render-assets/:jobId/:fileName', async (req, res) => {
+    const { jobId, fileName } = req.params;
+    const job = renderJobs.get(jobId);
+    const isOwnedAsset = Boolean(job && (job.audio?.fileName === fileName || job.stems.some((stem) => stem.fileName === fileName)));
+    if (!isOwnedAsset || !/^[a-f0-9-]{36}$/.test(jobId) || !/^[a-f0-9-]+-(?:mix|[a-z0-9_-]+-\d+)\.(?:wav|mp3|flac|ogg|m4a|aac)$/.test(fileName) ||
+        typeof req.query.expires !== 'string' || typeof req.query.sig !== 'string' ||
+        !renderJobs.verifyAssetSignature(jobId, fileName, req.query.expires, req.query.sig)) {
+      return res.status(403).json({ error: 'Invalid or expired signed audio URL.' });
+    }
+    const asset = job!.audio?.fileName === fileName ? job!.audio : job!.stems.find((stem) => stem.fileName === fileName)!;
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Accept-Ranges', 'bytes');
+    return res.sendFile(renderJobs.getAssetPath(fileName));
   });
 
   // 1. Compose structured song + MIDI arrangement + lyrics (standard or full_song 2m45s-3m30s)
@@ -261,34 +356,12 @@ async function startServer() {
       language,
       productionMode,
       targetDurationSec,
-      preferExternalEngine,
     } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
       return res.status(400).json({ error: 'A musical prompt is required.' });
     }
 
     const isFullSong = productionMode === 'full_song';
-    let fullSongAudioUrl: string | undefined;
-    let externalModelName: string | undefined;
-
-    if (preferExternalEngine && resolveEngineEndpoint('music_generation')) {
-      const ext = await forwardToExternalWorker('music_generation', '/generate', {
-        prompt: prompt.trim(),
-        genre,
-        mood,
-        bpm,
-        musicalKey,
-        lyrics: customLyrics,
-        duration_sec: targetDurationSec || 190,
-      });
-      if (ext.ok && ext.data && typeof ext.data === 'object') {
-        const d = ext.data as Record<string, unknown>;
-        if (typeof d.audioDataUrl === 'string' || typeof d.audioUrl === 'string') {
-          fullSongAudioUrl = String(d.audioDataUrl || d.audioUrl);
-          externalModelName = String(d.model || 'external_music_worker');
-        }
-      }
-    }
 
     const targetLang = language === 'en' ? 'English' : 'French';
     const systemInstruction = [
@@ -352,8 +425,8 @@ async function startServer() {
       });
       return res.json({
         composition,
-        model: externalModelName ? `${externalModelName} + ${modelUsed}` : modelUsed,
-        fullSongAudioUrl,
+        model: modelUsed,
+        renderMode: 'blueprint_only',
         productionMode: isFullSong ? 'full_song' : 'standard',
       });
     } catch (err) {
@@ -595,9 +668,10 @@ async function startServer() {
     }
   });
 
-  // 5. Voice Identity Conversion Adapter (routes to VOICE_CONVERSION_URL Seed-VC/RVC worker if configured, else returns DSP matching profile)
+  // 5. Voice timbre conversion adapter; requires an explicit rights-consent acknowledgement.
   app.post('/api/vocals/convert', async (req, res) => {
-    const { sourceAudioBase64, targetVoiceAudioBase64, targetProfileName, pitchSemitones, choirSpread, targetPitchHz } = req.body ?? {};
+    const { sourceAudioBase64, targetVoiceAudioBase64, targetProfileName, pitchSemitones, choirSpread, targetPitchHz, voiceRightsConfirmed } = req.body ?? {};
+    if (voiceRightsConfirmed !== true) return res.status(400).json({ error: 'Explicit voice-rights consent is required before timbre transfer.' });
     if (!sourceAudioBase64 || typeof sourceAudioBase64 !== 'string') {
       return res.status(400).json({ error: 'Source vocal audio payload is required.' });
     }
@@ -664,11 +738,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SONA Studio server listening on http://0.0.0.0:${PORT}`);
+    console.log(`JAMEUR server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start SONA Studio server:', err);
+  console.error('Failed to start JAMEUR server:', err);
   process.exit(1);
 });

@@ -1,6 +1,6 @@
 {
-  "name": "SONA Studio",
-  "description": "Plateforme de création musicale IA, studio multipiste temps réel, synthèse vocale et mastering audio.",
+  "name": "JAMEUR",
+  "description": "JAMEUR — AI Music Production Studio. La musique prend vie. Composez, arrangez, générez des voix chantées, produisez, mixez et masterisez des morceaux complets avec l’intelligence artificielle.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

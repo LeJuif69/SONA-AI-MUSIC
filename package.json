@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "jameur-ai-music",
   "private": true,
   "version": "0.0.0",
+  "description": "JAMEUR — AI Music Production Studio",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -9,7 +10,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:render": "node --experimental-strip-types tests/render-jobs.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

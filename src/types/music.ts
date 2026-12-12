@@ -99,6 +99,12 @@ export interface TrackArrangement {
   arrangementNotes?: string;
 }
 
+export interface AudioStemAsset {
+  name: string;
+  audioUrl: string;
+  mimeType?: string;
+}
+
 export interface TrackRecord {
   id: string;
   ownerId: string;
@@ -118,7 +124,10 @@ export interface TrackRecord {
   arrangement: TrackArrangement;
   vocalAudioDataUrl?: string; // Optional local/session TTS or full vocal stem
   sectionVocalClips?: SectionVocalClip[]; // Section-aligned vocal cues across full song timeline
-  fullSongAudioUrl?: string; // When generated via an external full-song singing worker (ACE-Step / YuE)
+  fullSongAudioUrl?: string; // Audio URL used by the player/Studio
+  audioUrl?: string; // Durable Firebase Storage download URL saved in Firestore
+  renderId?: string; // Originating async render job, when present
+  audioStems?: AudioStemAsset[]; // Persisted signed assets returned by the worker or its separator
   mastering?: MasteringSettings;
   productionEngine?: string;
   createdAtMs: number;
@@ -136,7 +145,8 @@ export type StudioChannelType =
   | 'percussion'
   | 'choir'
   | 'vocal'
-  | 'mic';
+  | 'mic'
+  | 'audio';
 
 export interface ChannelDSP {
   volume: number; // 0..1.5

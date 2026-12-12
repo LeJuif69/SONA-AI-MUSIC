@@ -17,10 +17,8 @@ import type {
   AppLanguage,
   DrumPattern,
   InstrumentRole,
-  MidiNoteEvent,
   StudioChannel,
   StudioProject,
-  TrackRecord,
   VoiceIdentityProfile,
 } from '../types/music';
 
@@ -38,214 +36,27 @@ interface StudioViewProps {
 const PIANO_ROLL_NOTES = Array.from({ length: 49 }, (_, i) => 84 - i);
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
+async function audioSourceToBase64(source: string): Promise<string> {
+  if (source.startsWith('data:')) {
+    const encoded = source.split(',')[1] || '';
+    if (encoded.length > 16 * 1024 * 1024) throw new Error('Le stem dépasse la taille autorisée pour le transfert vocal.');
+    return encoded;
+  }
+  const response = await fetch(source);
+  if (!response.ok) throw new Error('Impossible de lire le stem audio sélectionné.');
+  const blob = await response.blob();
+  if (blob.size > 12 * 1024 * 1024) throw new Error('Le stem dépasse 12 Mio; utilisez un extrait plus court pour le transfert vocal.');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary);
+}
+
 function midiLabel(midi: number): string {
   const octave = Math.floor(midi / 12) - 1;
   return `${NOTE_NAMES[midi % 12]}${octave}`;
-}
-
-export function createDefaultStudioProject(ownerId: string): StudioProject {
-  return {
-    id: `proj_${Date.now()}`,
-    ownerId,
-    name: 'Session Atelier 01',
-    bpm: 118,
-    timeSignature: '4/4',
-    masterGain: 0.9,
-    updatedAtMs: Date.now(),
-    tracks: [
-      {
-        id: 'ch_drums',
-        name: 'Boîte à Rythmes',
-        type: 'drums',
-        color: '#f97316',
-        waveform: 'sine',
-        dsp: { volume: 0.95, pan: 0, mute: false, solo: false, eqLow: 2, eqMid: 0, eqHigh: 1, reverbSend: 0.12 },
-        notes: [],
-        drumPattern: {
-          kick: [0, 4, 8, 12],
-          snare: [4, 12],
-          hihat: [0, 2, 4, 6, 8, 10, 12, 14],
-          clap: [12],
-        },
-      },
-      {
-        id: 'ch_bass',
-        name: 'Basse Analogique',
-        type: 'bass',
-        color: '#3b82f6',
-        waveform: 'triangle',
-        dsp: { volume: 0.85, pan: 0, mute: false, solo: false, eqLow: 3, eqMid: -1, eqHigh: -2, reverbSend: 0.05 },
-        notes: [
-          { step: 0, midi: 45, durationSteps: 3, velocity: 0.9 },
-          { step: 6, midi: 43, durationSteps: 2, velocity: 0.8 },
-          { step: 8, midi: 41, durationSteps: 4, velocity: 0.9 },
-          { step: 14, midi: 43, durationSteps: 2, velocity: 0.82 },
-        ],
-        drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-      },
-      {
-        id: 'ch_lead',
-        name: 'Synthé Lead',
-        type: 'lead',
-        color: '#10b981',
-        waveform: 'sawtooth',
-        dsp: { volume: 0.72, pan: 0.15, mute: false, solo: false, eqLow: -2, eqMid: 2, eqHigh: 3, reverbSend: 0.35 },
-        notes: [
-          { step: 0, midi: 69, durationSteps: 2, velocity: 0.82 },
-          { step: 4, midi: 72, durationSteps: 2, velocity: 0.85 },
-          { step: 8, midi: 76, durationSteps: 3, velocity: 0.9 },
-          { step: 12, midi: 74, durationSteps: 2, velocity: 0.78 },
-        ],
-        drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-      },
-    ],
-  };
-}
-
-export function trackToStudioProject(track: TrackRecord, ownerId: string): StudioProject {
-  const sections = track.arrangement.sections || [];
-  const sec =
-    sections.find((s) => /refrain|chorus|drop/i.test(s.name)) ||
-    sections.reduce((best, cur) =>
-      cur.melody.length + cur.bass.length > best.melody.length + best.bass.length ? cur : best
-    , sections[0]);
-  const chordNotes: MidiNoteEvent[] = [];
-  if (sec?.chords?.[0]) {
-    sec.chords[0].intervals.forEach((interval) => {
-      chordNotes.push({
-        step: 0,
-        midi: sec.chords[0].rootMidi + interval,
-        durationSteps: 8,
-        velocity: 0.78,
-      });
-    });
-  }
-  const tracks: StudioChannel[] = [
-    {
-      id: 'ch_drums',
-      name: 'Batterie & Percussions',
-      type: 'drums',
-      instrumentRole: 'drums',
-      color: '#f97316',
-      waveform: 'sine',
-      dsp: { volume: 0.95, pan: 0, mute: false, solo: false, eqLow: 2, eqMid: 0, eqHigh: 1, reverbSend: 0.1 },
-      notes: [],
-      drumPattern: sec?.drums || { kick: [0, 4, 8, 12], snare: [4, 12], hihat: [2, 6, 10, 14], clap: [], shaker: [], conga: [], bell: [] },
-    },
-    {
-      id: 'ch_bass',
-      name: 'Basse Électrique',
-      type: 'bass',
-      instrumentRole: 'bass',
-      color: '#3b82f6',
-      waveform: track.arrangement.synthPreset.bassWave,
-      dsp: { volume: 0.9, pan: 0, mute: false, solo: false, eqLow: 3, eqMid: 0, eqHigh: -2, reverbSend: 0.05 },
-      notes: sec?.bass || [],
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    },
-    {
-      id: 'ch_chords',
-      name: 'Piano Acoustique',
-      type: 'chords',
-      instrumentRole: 'piano',
-      color: '#8b5cf6',
-      waveform: track.arrangement.synthPreset.padWave,
-      dsp: { volume: 0.78, pan: -0.18, mute: false, solo: false, eqLow: -1, eqMid: 1, eqHigh: 2, reverbSend: 0.32 },
-      notes: chordNotes,
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    },
-    {
-      id: 'ch_lead',
-      name: 'Mélodie Lead',
-      type: 'lead',
-      instrumentRole: track.arrangement.synthPreset.leadInstrument || 'synth',
-      color: '#10b981',
-      waveform: track.arrangement.synthPreset.leadWave,
-      dsp: { volume: 0.78, pan: 0.15, mute: false, solo: false, eqLow: -2, eqMid: 2, eqHigh: 3, reverbSend: 0.3 },
-      notes: sec?.melody || [],
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    },
-  ];
-
-  if (sec?.guitar && sec.guitar.length > 0) {
-    tracks.push({
-      id: 'ch_guitar',
-      name: 'Guitare Électrique',
-      type: 'guitar',
-      instrumentRole: 'guitar',
-      color: '#06b6d4',
-      waveform: 'triangle',
-      dsp: { volume: 0.76, pan: 0.25, mute: false, solo: false, eqLow: -2, eqMid: 2, eqHigh: 3, reverbSend: 0.28 },
-      notes: sec.guitar,
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    });
-  }
-
-  if (sec?.organ && sec.organ.length > 0) {
-    tracks.push({
-      id: 'ch_organ',
-      name: 'Orgue Hammond',
-      type: 'organ',
-      instrumentRole: 'organ',
-      color: '#f59e0b',
-      waveform: 'sine',
-      dsp: { volume: 0.65, pan: -0.25, mute: false, solo: false, eqLow: 0, eqMid: 2, eqHigh: 1, reverbSend: 0.32 },
-      notes: sec.organ,
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    });
-  }
-
-  if (sec?.choir && sec.choir.length > 0) {
-    tracks.push({
-      id: 'ch_choir',
-      name: 'Chœurs Gospel',
-      type: 'choir',
-      instrumentRole: 'choir',
-      color: '#a855f7',
-      waveform: 'sawtooth',
-      dsp: { volume: 0.72, pan: 0, mute: false, solo: false, eqLow: -2, eqMid: 3, eqHigh: 2, reverbSend: 0.45 },
-      notes: sec.choir,
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-    });
-  }
-
-  const clipUrl = track.sectionVocalClips?.[0]?.audioDataUrl || track.vocalAudioDataUrl;
-  if (clipUrl) {
-    tracks.push({
-      id: 'ch_vocal',
-      name: 'Voix Studio IA',
-      type: 'vocal',
-      color: '#ec4899',
-      waveform: 'sine',
-      dsp: {
-        volume: 0.95,
-        pan: 0,
-        mute: false,
-        solo: false,
-        eqLow: -2,
-        eqMid: 3,
-        eqHigh: 2,
-        reverbSend: 0.28,
-        pitchSemitones: 0,
-        choirSpread: 0.25,
-      },
-      notes: [],
-      drumPattern: { kick: [], snare: [], hihat: [], clap: [] },
-      audioDataUrl: clipUrl,
-    });
-  }
-
-  return {
-    id: `proj_${track.id}`,
-    ownerId,
-    name: `${track.title} (Studio)`,
-    bpm: track.bpm,
-    timeSignature: '4/4',
-    masterGain: 0.9,
-    mastering: track.mastering,
-    tracks,
-    updatedAtMs: Date.now(),
-  };
 }
 
 export function StudioView({
@@ -267,6 +78,7 @@ export function StudioView({
   const [recordingChannelId, setRecordingChannelId] = useState<string | null>(null);
   const [vocalTextPrompt, setVocalTextPrompt] = useState('');
   const [vocalVoice, setVocalVoice] = useState('Kore');
+  const [voiceRightsConfirmed, setVoiceRightsConfirmed] = useState(false);
   const [statusNote, setStatusNote] = useState('');
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
@@ -358,8 +170,9 @@ export function StudioView({
       organ: 'Orgue Hammond',
       strings: 'Cordes & Pads',
       choir: 'Chœurs Gospel',
-      vocal: 'Voix IA',
+      vocal: 'Voix parlée (guide)',
       mic: 'Piste Micro',
+      audio: 'Rendu audio réel',
     };
     const colors: Record<StudioChannel['type'], string> = {
       drums: '#f97316',
@@ -373,6 +186,7 @@ export function StudioView({
       choir: '#a855f7',
       vocal: '#ec4899',
       mic: '#eab308',
+      audio: '#a3e635',
     };
     const roleMap: Partial<Record<StudioChannel['type'], InstrumentRole>> = {
       chords: 'piano',
@@ -406,7 +220,7 @@ export function StudioView({
   };
 
   const handleGenerateAiPattern = async () => {
-    if (!selectedChannel || selectedChannel.type === 'vocal' || selectedChannel.type === 'mic') return;
+    if (!selectedChannel || selectedChannel.type === 'vocal' || selectedChannel.type === 'mic' || selectedChannel.type === 'audio') return;
     setAiLoading(true);
     setStatusNote('');
     try {
@@ -446,7 +260,7 @@ export function StudioView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: vocalTextPrompt.trim(),
-          style: 'Studio vocal stem, rhythmic clear delivery',
+          style: 'Spoken voice guide, rhythmic clear delivery; not singing',
           voiceName: vocalVoice,
           mode: 'single',
         }),
@@ -454,7 +268,7 @@ export function StudioView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'TTS failed');
       updateChannel(selectedChannel.id, (ch) => ({ ...ch, audioDataUrl: data.audioDataUrl }));
-      setStatusNote(isFr ? 'Prise vocale IA intégrée à la piste.' : 'AI vocal clip added to channel.');
+      setStatusNote(isFr ? 'Guide parlé TTS ajouté à la piste (pas de chant).' : 'Spoken TTS guide added to channel (not singing).');
     } catch (err) {
       setStatusNote(err instanceof Error ? err.message : 'Erreur voix IA');
     } finally {
@@ -463,12 +277,12 @@ export function StudioView({
   };
 
   const handleApplyVoiceIdentity = async () => {
-    if (!selectedChannel || !selectedChannel.audioDataUrl || !selectedVoiceProfile) return;
+    if (!selectedChannel || !selectedChannel.audioDataUrl || !selectedVoiceProfile || !voiceRightsConfirmed) return;
     setAiLoading(true);
     setStatusNote('');
     try {
-      const sourceB64 = selectedChannel.audioDataUrl.split(',')[1] || '';
-      const targetB64 = selectedVoiceProfile.audioDataUrl.split(',')[1] || '';
+      const sourceB64 = await audioSourceToBase64(selectedChannel.audioDataUrl);
+      const targetB64 = await audioSourceToBase64(selectedVoiceProfile.audioDataUrl);
       // Compute natural semitone offset toward user's estimated pitch
       const estimatedOffset = Math.max(-6, Math.min(6, Math.round(12 * Math.log2((selectedVoiceProfile.estimatedPitchHz || 155) / 165))));
       const res = await fetch('/api/vocals/convert', {
@@ -481,6 +295,7 @@ export function StudioView({
           pitchSemitones: estimatedOffset,
           choirSpread: selectedChannel.dsp.choirSpread ?? 0.3,
           targetPitchHz: selectedVoiceProfile.estimatedPitchHz,
+          voiceRightsConfirmed,
         }),
       });
       const data = await res.json();
@@ -489,12 +304,13 @@ export function StudioView({
       if (data.mode === 'external_neural_vc' && data.audioDataUrl) {
         updateChannel(selectedChannel.id, (ch) => ({
           ...ch,
+          name: `Timbre transféré · ${ch.name}`,
           audioDataUrl: data.audioDataUrl,
         }));
         setStatusNote(
           isFr
-            ? `Identité vocale "${selectedVoiceProfile.name}" convertie par ${data.model}.`
-            : `Voice identity "${selectedVoiceProfile.name}" converted via ${data.model}.`
+            ? `Timbre transféré avec consentement via ${data.model}.`
+            : `Timbre transferred with consent via ${data.model}.`
         );
       } else {
         updateChannel(selectedChannel.id, (ch) => ({
@@ -507,8 +323,8 @@ export function StudioView({
         }));
         setStatusNote(
           isFr
-            ? `Profil DSP "${selectedVoiceProfile.name}" (${selectedVoiceProfile.vocalRange}) appliqué (${estimatedOffset >= 0 ? '+' : ''}${estimatedOffset} demi-tons + doublage chœurs).`
-            : `Local DSP profile "${selectedVoiceProfile.name}" applied (${estimatedOffset} st + choir doubler).`
+            ? `Profil DSP "${selectedVoiceProfile.name}" appliqué (${estimatedOffset >= 0 ? '+' : ''}${estimatedOffset} demi-tons + doublage chœurs) — pas de transfert de timbre.`
+            : `Local DSP profile "${selectedVoiceProfile.name}" applied (${estimatedOffset} st + choir doubler); no timbre transfer performed.`
         );
       }
     } catch (err) {
@@ -691,6 +507,13 @@ export function StudioView({
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
             <h2 className="text-sm font-semibold text-white">{isFr ? 'Pistes Multipistes' : 'Tracks'}</h2>
             <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => addTrack('lead')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md bg-lime-400/10 border border-lime-400/20 text-lime-200 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" /> {isFr ? 'Ajouter une couche synthé' : 'Add synth layer'}
+              </button>
               <button
                 type="button"
                 onClick={() => addTrack('guitar')}
@@ -936,7 +759,7 @@ export function StudioView({
                 </div>
               )}
 
-              {(selectedChannel.type === 'vocal' || selectedChannel.type === 'mic') && (
+              {(selectedChannel.type === 'vocal' || selectedChannel.type === 'mic' || (selectedChannel.type === 'audio' && /vocal|voice/i.test(selectedChannel.name))) && (
                 <div className="p-4 bg-[#0b0b0d] border border-white/[0.08] rounded-xl space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="space-y-1">
@@ -946,8 +769,8 @@ export function StudioView({
                             ? 'Enregistrement Microphone Direct'
                             : 'Direct Microphone Recording'
                           : isFr
-                            ? 'Générateur de Piste Vocale IA'
-                            : 'AI Vocal Stem Generator'}
+                            ? 'Guide parlé (TTS) — ne chante pas'
+                            : 'Spoken voice guide (TTS) — not singing'}
                       </p>
                       <p className="text-xs text-zinc-400">
                         {selectedChannel.audioDataUrl
@@ -955,8 +778,8 @@ export function StudioView({
                             ? 'Clip audio prêt sur cette piste.'
                             : 'Audio clip loaded on this track.'
                           : isFr
-                            ? 'Enregistrez votre voix ou synthétisez une ligne vocale.'
-                            : 'Record your voice or synthesize a vocal phrase.'}
+                            ? 'Enregistrez votre voix ou créez un guide parlé TTS.'
+                            : 'Record your voice or create a spoken TTS guide.'}
                       </p>
                     </div>
 
@@ -987,8 +810,8 @@ export function StudioView({
                       onChange={(e) => setVocalTextPrompt(e.target.value)}
                       placeholder={
                         isFr
-                          ? 'Texte ou refrain à chanter/interpréter sur cette piste...'
-                          : 'Lyrics or hook to synthesize on this track...'
+                          ? 'Texte du guide parlé pour cette piste...'
+                          : 'Spoken guide text for this track...'
                       }
                       className="flex-1 min-w-[200px] bg-[#141419] border border-white/[0.1] rounded-lg px-3 py-2 text-xs text-white"
                     />
@@ -1009,13 +832,22 @@ export function StudioView({
                       onClick={handleGenerateChannelVocal}
                       className="px-3.5 py-2 rounded-lg bg-white text-black text-xs font-semibold hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
                     >
-                      {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : isFr ? 'Générer Voix' : 'Synthesize'}
+                      {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : isFr ? 'Générer guide parlé' : 'Generate spoken guide'}
                     </button>
                   </div>
 
                   {selectedChannel.audioDataUrl && (
                     <>
                       <audio controls src={selectedChannel.audioDataUrl} className="w-full h-9" />
+                      <label className="flex items-start gap-2 text-[11px] text-zinc-400">
+                        <input
+                          type="checkbox"
+                          checked={voiceRightsConfirmed}
+                          onChange={(e) => setVoiceRightsConfirmed(e.target.checked)}
+                          className="mt-0.5 accent-orange-500"
+                        />
+                        <span>{isFr ? 'Je détiens les droits de cette voix et j’autorise son traitement pour le transfert de timbre.' : 'I own the rights to this voice and consent to its processing for timbre transfer.'}</span>
+                      </label>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.06] items-center">
                         <div className="space-y-1">
                           <div className="flex justify-between text-[11px] text-zinc-400">
@@ -1061,7 +893,7 @@ export function StudioView({
 
                         <button
                           type="button"
-                          disabled={aiLoading || !selectedVoiceProfile}
+                          disabled={aiLoading || !selectedVoiceProfile || !voiceRightsConfirmed}
                           onClick={handleApplyVoiceIdentity}
                           className="px-3 py-2 rounded-lg bg-[#1d1d26] border border-white/15 text-xs text-white hover:bg-[#292935] disabled:opacity-45 cursor-pointer"
                         >

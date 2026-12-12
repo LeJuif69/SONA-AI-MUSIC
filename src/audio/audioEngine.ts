@@ -663,10 +663,10 @@ class SonaAudioEngine {
 
     for (const ch of project.tracks) {
       const dest = this.getOrCreateStudioChain(ctx, ch, anySolo);
-      if ((ch.type === 'vocal' || ch.type === 'mic') && ch.audioDataUrl) {
+      if ((ch.type === 'vocal' || ch.type === 'mic' || ch.type === 'audio') && ch.audioDataUrl) {
         const buf = await this.getAudioBufferFromUrl(ch.audioDataUrl);
         if (buf) {
-          this.playVocalAudioWithIdentityDsp(ctx, dest, buf, ch, ctx.currentTime + 0.05, true);
+          this.playVocalAudioWithIdentityDsp(ctx, dest, buf, ch, ctx.currentTime + 0.05, ch.type !== 'audio');
         }
       }
     }
@@ -917,7 +917,7 @@ class SonaAudioEngine {
         if (ch.drumPattern.shaker?.includes(step)) triggerDrumAndPercHit(this.ctx, dest, this.noiseBuffer, 'shaker', time, 0.75);
         if (ch.drumPattern.conga?.includes(step)) triggerDrumAndPercHit(this.ctx, dest, this.noiseBuffer, 'conga', time, 0.8);
         if (ch.drumPattern.bell?.includes(step)) triggerDrumAndPercHit(this.ctx, dest, this.noiseBuffer, 'bell', time, 0.75);
-      } else if (ch.type !== 'vocal' && ch.type !== 'mic') {
+      } else if (ch.type !== 'vocal' && ch.type !== 'mic' && ch.type !== 'audio') {
         const events: MidiNoteEvent[] = ch.notes.filter((n) => n.step === step);
         if (events.length > 0) {
           const dest = this.getOrCreateStudioChain(this.ctx, ch, anySolo);
@@ -965,7 +965,9 @@ class SonaAudioEngine {
     const stepSec = 60 / bpm / 4;
     const totalBars = track.arrangement.sections.reduce((acc, s) => acc + Math.max(1, s.bars), 0);
     const totalSteps = Math.max(16, totalBars * 16);
-    const durationSec = totalSteps * stepSec + 1.8;
+    const fullSongBuffer = track.fullSongAudioUrl ? await this.getAudioBufferFromUrl(track.fullSongAudioUrl) : null;
+    if (track.fullSongAudioUrl && !fullSongBuffer) throw new Error('Le rendu audio réel est indisponible ou son lien a expiré.');
+    const durationSec = Math.max(totalSteps * stepSec + 1.8, (fullSongBuffer?.duration || 0) + 0.25);
 
     const offline = new OfflineAudioContext(2, Math.ceil(sampleRate * durationSec), sampleRate);
     const masterSettings = track.mastering || this.mastering;
@@ -978,21 +980,14 @@ class SonaAudioEngine {
     rev.connect(revGain);
     revGain.connect(bus.input);
 
-    // If full-song audio URL from external engine exists, render it through mastering bus
-    if (track.fullSongAudioUrl) {
-      try {
-        const resp = await fetch(track.fullSongAudioUrl);
-        const arr = await resp.arrayBuffer();
-        const decoded = await offline.decodeAudioData(arr);
-        const src = offline.createBufferSource();
-        src.buffer = decoded;
-        src.connect(bus.input);
-        src.start(0);
-        const rendered = await offline.startRendering();
-        return encodeAudioBufferToWav(rendered);
-      } catch {
-        // fallback to synthesis timeline
-      }
+    // A real generated mix is exported only from its decoded buffer through the full OfflineAudioContext mastering chain.
+    if (fullSongBuffer) {
+      const src = offline.createBufferSource();
+      src.buffer = fullSongBuffer;
+      src.connect(bus.input);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      return encodeAudioBufferToWav(rendered);
     }
 
     const noise = createNoiseBuffer(offline, 0.45);
@@ -1045,7 +1040,17 @@ class SonaAudioEngine {
     const sampleRate = 44100;
     const stepSec = 60 / (project.bpm || 120) / 4;
     const totalSteps = 16 * loopCount;
-    const durationSec = totalSteps * stepSec + 1.5;
+    const decodedAudio = new Map<string, AudioBuffer>();
+    let longestAudioSec = 0;
+    for (const channel of project.tracks) {
+      if (!channel.audioDataUrl) continue;
+      const buffer = await this.getAudioBufferFromUrl(channel.audioDataUrl);
+      if (buffer) {
+        decodedAudio.set(channel.id, buffer);
+        longestAudioSec = Math.max(longestAudioSec, buffer.duration);
+      }
+    }
+    const durationSec = Math.max(totalSteps * stepSec + 1.5, longestAudioSec + 0.25);
 
     const offline = new OfflineAudioContext(2, Math.ceil(sampleRate * durationSec), sampleRate);
     const masterSettings = { ...(project.mastering || this.mastering), targetGain: project.masterGain ?? 0.9 };
@@ -1067,20 +1072,15 @@ class SonaAudioEngine {
 
       const dest = this.getOrCreateStudioChain(offline, ch, anySolo, bus.input, rev);
 
-      if ((ch.type === 'vocal' || ch.type === 'mic') && ch.audioDataUrl) {
-        try {
-          const resp = await fetch(ch.audioDataUrl);
-          const arr = await resp.arrayBuffer();
-          const decoded = await offline.decodeAudioData(arr);
+      if (ch.audioDataUrl) {
+        const decoded = decodedAudio.get(ch.id);
+        if (decoded) {
           const pitchSemis = ch.dsp.pitchSemitones ?? 0;
-          const rate = Math.pow(2, pitchSemis / 12);
           const src = offline.createBufferSource();
           src.buffer = decoded;
-          src.playbackRate.setValueAtTime(rate, 0);
+          src.playbackRate.setValueAtTime(Math.pow(2, pitchSemis / 12), 0);
           src.connect(dest);
           src.start(0);
-        } catch {
-          // ignore
         }
         continue;
       }

@@ -1,0 +1,28 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{userId}/renders/{fileName} {
+      function ownsPath() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+      function supportedAudioUpload() {
+        return request.resource != null
+          && request.resource.size <= 100 * 1024 * 1024
+          && request.resource.contentType.matches('audio/(wav|x-wav|mpeg|flac|ogg|mp4|aac)')
+          && request.resource.metadata.renderId is string
+          && request.resource.metadata.renderId.size() >= 1
+          && request.resource.metadata.renderId.size() <= 128;
+      }
+
+      // Public visibility is mirrored into Storage object metadata by the track owner.
+      // Private assets are readable only by their authenticated owner.
+      allow read: if ownsPath() || resource.metadata.isPublic == 'true';
+      allow create, update: if ownsPath() && supportedAudioUpload();
+      allow delete: if ownsPath();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
