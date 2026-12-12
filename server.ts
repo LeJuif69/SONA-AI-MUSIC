@@ -3,12 +3,12 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { sanitizeComposition } from './server/engines/arranger';
+import { sanitizeComposition } from './server/engines/arranger.ts';
 import {
   forwardToExternalWorker,
   getEngineRegistryStatus,
   resolveEngineEndpoint,
-} from './server/engines/registry';
+} from './server/engines/registry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
